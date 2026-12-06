@@ -1,9 +1,8 @@
-import { useState } from "react";
-import { ChevronLeft, ChevronRight, Copy, Download, Power, RotateCcw, Repeat } from "lucide-react";
+import { ChevronLeft, ChevronRight, Power, RotateCcw, Repeat } from "lucide-react";
 import { clsx } from "clsx";
 import { EFFECTS, GROUPS, LEDS } from "@/lib/cube/engine";
 import { useCube } from "@/lib/cube/store";
-import { CodeAccessGate } from '~/components/code-access-gate';
+import { CodeAccessGate } from "@/components/code-access-gate";
 
 const SPEEDS = [
   { id: 50, label: "½" },
@@ -271,27 +270,6 @@ export function ControlDeck() {
 }
 
 function FirmwareCard() {
-  const [copied, setCopied] = useState<"idle" | "ok" | "err">("idle");
-  const [source, setSource] = useState<string | null>(null);
-
-  async function copy() {
-    try {
-      const text = source ?? (await (await fetch("/led-cube-8x8x8.ino")).text());
-      setSource(text);
-      await navigator.clipboard.writeText(text);
-      setCopied("ok");
-    } catch {
-      setCopied("err");
-    }
-    window.setTimeout(() => setCopied("idle"), 1600);
-  }
-
-  async function openSource(open: boolean) {
-    if (!open || source) return;
-    const text = await (await fetch("/led-cube-8x8x8.ino")).text();
-    setSource(text);
-  }
-
   return (
     <section className="panel">
       <p className="kicker">Firmware v2</p>
@@ -308,17 +286,9 @@ function FirmwareCard() {
       <p className="mt-3 text-sm text-fg">
         Base mỗi 2N2222 đi qua trở 470Ω. Đừng nối thẳng vào D2–D9. Đặt file vào thư mục cùng tên rồi mở bằng Arduino IDE, board Uno.
       </p>
-      <div className="mt-3 grid grid-cols-2 gap-2">
+      <div className="mt-3">
         <CodeAccessGate fileName="led-cube-8x8x8.ino" />
       </div>
-      <p className="mt-3 font-mono text-xs text-muted">115200  ·  e0–19  b1–4  s50–200  a  o  r</p>
-      <details
-        className="mt-3"
-        onToggle={(event) => openSource((event.currentTarget as HTMLDetailsElement).open)}
-      >
-        <summary className="text-sm text-fg">Xem toàn bộ mã</summary>
-        <pre className="source">{source ?? "Đang tải…"}</pre>
-      </details>
     </section>
   );
 }
