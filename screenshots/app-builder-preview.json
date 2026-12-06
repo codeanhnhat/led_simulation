@@ -1,0 +1,36 @@
+{
+  "url": "http://127.0.0.1:8080/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "CUBE 8 — khối LED 8×8×8",
+      "hasCanvas": false,
+      "bodyTextLen": 1567,
+      "bodyTextHash": "17ba95a1180866dcbe2783c673c0ec604368cd9a38e366cbffc1ffaf5e3fad8b",
+      "bodyTextPrefix": "CUBE 8 Khối LED 8×8×8 · Uno R3 THỦ CÔNG HIỆU ỨNG 06 Vỏ cầu 0 mA ",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "CUBE 8 — khối LED 8×8×8",
+      "hasCanvas": false,
+      "bodyTextLen": 1567,
+      "bodyTextHash": "17ba95a1180866dcbe2783c673c0ec604368cd9a38e366cbffc1ffaf5e3fad8b",
+      "bodyTextPrefix": "CUBE 8 Khối LED 8×8×8 · Uno R3 THỦ CÔNG HIỆU ỨNG 06 Vỏ cầu 0 mA ",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-preview.json"
+}

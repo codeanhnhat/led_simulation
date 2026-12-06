@@ -1,0 +1,555 @@
+/* =====================================================================
+ *  LED CUBE 8x8x8 — Arduino Uno R3
+ *  Hardware:
+ *    - 8x 74HC595 daisy-chain (DS=D11, SH_CP=D13, ST_CP=D10)
+ *    - 8 transistor NPN 2N2222A (low-side, cathode chung từng lớp) -> D2..D9
+ *    - 64 anode -> 64 trở 330Ω -> 64 chân ra 595
+ *    - Nút: A0..A3 (nhóm hiệu ứng), A4 (OFF), A5 (RESET), D12 (AUTO)
+ *
+ *  Nguyên tắc an toàn:
+ *    - Luôn chỉ 1 lớp ON tại một thời điểm (quét lớp 8kHz)
+ *    - Mỗi chân 595 < 5mA, mỗi package < 40mA -> AN TOÀN
+ * ===================================================================== */
+
+#include <SPI.h>
+#include <math.h>
+#include <string.h>
+
+// ================= PINOUT =================
+#define PIN_DS     11   // SPI MOSI
+#define PIN_SH_CP  13   // SPI SCK
+#define PIN_ST_CP  10   // Latch
+#define PIN_AUTO   12   // Nút AUTO
+// Lớp: D2..D9  |  Nút hiệu ứng: A0..A3  |  OFF=A4, RESET=A5
+
+// ================= BIẾN TOÀN CỤC =================
+uint8_t frameBuffer[8][8];          // [layer][row], mỗi bit = 1 cột
+volatile uint8_t scanLayer = 0;     // Lớp đang quét (ISR dùng)
+
+uint8_t  currentEffect = 0;
+bool     offMode  = false;
+bool     autoMode = false;
+unsigned long lastEffectUpdate = 0;
+unsigned long lastAutoSwitch   = 0;
+
+const unsigned long AUTO_INTERVAL_MS = 8000;
+const unsigned long DEBOUNCE_MS      = 300;
+
+unsigned long lastBtnTime[7] = {0};  // 0-3=A0-A3, 4=OFF, 5=RESET, 6=AUTO
+
+// ================= HÀM TIỆN ÍCH =================
+void clearFrame() { memset(frameBuffer, 0, sizeof(frameBuffer)); }
+
+inline void setLED(uint8_t x, uint8_t y, uint8_t z) {
+  if (x > 7 || y > 7 || z > 7) return;
+  frameBuffer[z][y] |= (1 << x);
+}
+
+// =====================================================================
+// 20 HIỆU ỨNG — nhóm A (0-4): cực ổn | nhóm D (15-19): dày đặc/sát nút
+// =====================================================================
+
+// --- 0: Fill từ dưới lên ---
+uint8_t e0_fillZ = 0;
+void e0_init() { e0_fillZ = 0; clearFrame(); }
+void e0_update() {
+  if (e0_fillZ >= 8) { e0_fillZ = 0; clearFrame(); return; }
+  for (int r = 0; r < 8; r++) frameBuffer[e0_fillZ][r] = 0xFF;
+  e0_fillZ++;
+}
+
+// --- 1: Blink toàn khối ---
+bool e1_state = false;
+void e1_init() { e1_state = false; }
+void e1_update() {
+  e1_state = !e1_state;
+  uint8_t v = e1_state ? 0xFF : 0x00;
+  for (int l = 0; l < 8; l++)
+    for (int r = 0; r < 8; r++)
+      frameBuffer[l][r] = v;
+}
+
+// --- 2: Mưa rơi ---
+struct Drop { int8_t x, y, z; };
+Drop e2_drops[10];
+void e2_init() {
+  clearFrame();
+  for (int i = 0; i < 10; i++) {
+    e2_drops[i].x = random(8);
+    e2_drops[i].y = random(8);
+    e2_drops[i].z = random(-8, 8);
+  }
+}
+void e2_update() {
+  clearFrame();
+  for (int i = 0; i < 10; i++) {
+    e2_drops[i].z++;
+    if (e2_drops[i].z >= 8) {
+      e2_drops[i].z = 0;
+      e2_drops[i].x = random(8);
+      e2_drops[i].y = random(8);
+    }
+    if (e2_drops[i].z >= 0)
+      setLED(e2_drops[i].x, e2_drops[i].y, e2_drops[i].z);
+  }
+}
+
+// --- 3: Nhiễu ngẫu nhiên ---
+void e3_init() { clearFrame(); }
+void e3_update() {
+  for (int l = 0; l < 8; l++)
+    for (int r = 0; r < 8; r++)
+      frameBuffer[l][r] = random(256);
+}
+
+// --- 4: Mặt phẳng quét dọc ---
+uint8_t e4_z = 0;
+void e4_init() { e4_z = 0; clearFrame(); }
+void e4_update() {
+  clearFrame();
+  for (int r = 0; r < 8; r++) frameBuffer[e4_z][r] = 0xFF;
+  e4_z = (e4_z + 1) & 7;
+}
+
+// --- 5: Cột dọc quét ngang ---
+uint8_t e5_x = 0, e5_y = 0;
+void e5_init() { e5_x = 0; e5_y = 0; clearFrame(); }
+void e5_update() {
+  clearFrame();
+  for (int l = 0; l < 8; l++) frameBuffer[l][e5_y] |= (1 << e5_x);
+  e5_x++;
+  if (e5_x >= 8) { e5_x = 0; e5_y = (e5_y + 1) & 7; }
+}
+
+// --- 6: Cầu mở rộng từ tâm ---
+uint8_t e6_r = 0;
+void e6_init() { e6_r = 0; clearFrame(); }
+void e6_update() {
+  clearFrame();
+  for (int z = 0; z < 8; z++)
+    for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 8; x++) {
+        float dx = x - 3.5f, dy = y - 3.5f, dz = z - 3.5f;
+        float d = sqrt(dx*dx + dy*dy + dz*dz);
+        if (d >= e6_r - 0.6f && d < e6_r + 0.6f) setLED(x, y, z);
+      }
+  e6_r++;
+  if (e6_r > 8) e6_r = 0;
+}
+
+// --- 7: Cầu co lại về tâm ---
+uint8_t e7_r = 8;
+void e7_init() { e7_r = 8; clearFrame(); }
+void e7_update() {
+  clearFrame();
+  for (int z = 0; z < 8; z++)
+    for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 8; x++) {
+        float dx = x - 3.5f, dy = y - 3.5f, dz = z - 3.5f;
+        float d = sqrt(dx*dx + dy*dy + dz*dz);
+        if (d < e7_r) setLED(x, y, z);
+      }
+  if (e7_r > 0) e7_r--;
+  else e7_r = 8;
+}
+
+// --- 8: Bước đi ngẫu nhiên có vệt ---
+int8_t e8_wx = 3, e8_wy = 3, e8_wz = 3;
+void e8_init() { e8_wx = 3; e8_wy = 3; e8_wz = 3; clearFrame(); }
+void e8_update() {
+  clearFrame();
+  for (int t = 0; t < 8; t++) {
+    int8_t x = e8_wx + random(-t, t + 1);
+    int8_t y = e8_wy + random(-t, t + 1);
+    int8_t z = e8_wz + random(-t, t + 1);
+    setLED((uint8_t)constrain(x, 0, 7),
+           (uint8_t)constrain(y, 0, 7),
+           (uint8_t)constrain(z, 0, 7));
+  }
+  int8_t dx = random(-1, 2), dy = random(-1, 2), dz = random(-1, 2);
+  e8_wx = constrain(e8_wx + dx, 0, 7);
+  e8_wy = constrain(e8_wy + dy, 0, 7);
+  e8_wz = constrain(e8_wz + dz, 0, 7);
+  setLED(e8_wx, e8_wy, e8_wz);
+}
+
+// --- 9: Sóng chéo ---
+uint8_t e9_phase = 0;
+void e9_init() { e9_phase = 0; clearFrame(); }
+void e9_update() {
+  clearFrame();
+  for (int z = 0; z < 8; z++)
+    for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 8; x++)
+        if (((x + y + z + e9_phase) & 7) == 0) setLED(x, y, z);
+  e9_phase++;
+}
+
+// --- 10: Bùng nổ tia lửa ---
+void e10_init() { clearFrame(); }
+void e10_update() {
+  clearFrame();
+  static int8_t bx = 3, by = 3, bz = 3;
+  for (int i = 0; i < 12; i++) {
+    int8_t x = bx + random(-3, 4), y = by + random(-3, 4), z = bz + random(-3, 4);
+    setLED((uint8_t)constrain(x, 0, 7),
+           (uint8_t)constrain(y, 0, 7),
+           (uint8_t)constrain(z, 0, 7));
+  }
+  if (random(10) == 0) { bx = random(2, 6); by = random(2, 6); bz = random(2, 6); }
+}
+
+// --- 11: Mưa matrix (cột có đuôi) ---
+struct ColDrop { uint8_t x, y; int8_t z; };
+ColDrop e11_drops[12];
+void e11_init() {
+  clearFrame();
+  for (int i = 0; i < 12; i++) {
+    e11_drops[i].x = random(8);
+    e11_drops[i].y = random(8);
+    e11_drops[i].z = random(-12, 8);
+  }
+}
+void e11_update() {
+  clearFrame();
+  for (int i = 0; i < 12; i++) {
+    e11_drops[i].z++;
+    if (e11_drops[i].z >= 8) {
+      e11_drops[i].z = 0;
+      e11_drops[i].x = random(8);
+      e11_drops[i].y = random(8);
+    }
+    for (int t = 0; t < 3; t++) {
+      int8_t z = e11_drops[i].z - t;
+      if (z >= 0) setLED(e11_drops[i].x, e11_drops[i].y, z);
+    }
+  }
+}
+
+// --- 12: Xoắn kép DNA ---
+int e12_off = 0;
+void e12_init() { e12_off = 0; clearFrame(); }
+void e12_update() {
+  clearFrame();
+  for (int z = 0; z < 8; z++) {
+    float a = (z * 0.8f) + (e12_off * 0.1f);
+    int x1 = 3.5f + 3.0f * cos(a), y1 = 3.5f + 3.0f * sin(a);
+    int x2 = 3.5f - 3.0f * cos(a), y2 = 3.5f - 3.0f * sin(a);
+    setLED(constrain(x1, 0, 7), constrain(y1, 0, 7), z);
+    setLED(constrain(x2, 0, 7), constrain(y2, 0, 7), z);
+  }
+  e12_off++;
+}
+
+// --- 13: Cầu đập nhịp ---
+float e13_r = 0;
+bool e13_expand = true;
+void e13_init() { e13_r = 0; e13_expand = true; clearFrame(); }
+void e13_update() {
+  clearFrame();
+  for (int z = 0; z < 8; z++)
+    for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 8; x++) {
+        float dx = x - 3.5f, dy = y - 3.5f, dz = z - 3.5f;
+        if (sqrt(dx*dx + dy*dy + dz*dz) < e13_r) setLED(x, y, z);
+      }
+  if (e13_expand) { e13_r += 0.4f; if (e13_r > 7) e13_expand = false; }
+  else            { e13_r -= 0.4f; if (e13_r < 0) e13_expand = true;  }
+}
+
+// --- 14: Bầu trời sao lấp lánh ---
+struct Star { uint8_t x, y, z, blink; };
+Star e14_stars[20];
+void e14_init() {
+  clearFrame();
+  for (int i = 0; i < 20; i++) {
+    e14_stars[i].x = random(8);
+    e14_stars[i].y = random(8);
+    e14_stars[i].z = random(8);
+    e14_stars[i].blink = random(4);
+  }
+}
+void e14_update() {
+  clearFrame();
+  for (int i = 0; i < 20; i++) {
+    if (random(3) == 0) e14_stars[i].blink = random(4);
+    if (e14_stars[i].blink > 0)
+      setLED(e14_stars[i].x, e14_stars[i].y, e14_stars[i].z);
+    if (random(30) == 0) {
+      e14_stars[i].x = random(8);
+      e14_stars[i].y = random(8);
+      e14_stars[i].z = random(8);
+    }
+  }
+}
+
+// --- 15: Fill ngẫu nhiên dày đặc (SÁT NÚT) ---
+void e15_init() { clearFrame(); }
+void e15_update() {
+  for (int i = 0; i < 8; i++) setLED(random(8), random(8), random(8));
+  if (random(15) == 0) clearFrame();
+}
+
+// --- 16: Giao thoa sóng cầu (SÁT NÚT) ---
+int e16_t = 0;
+void e16_init() { e16_t = 0; clearFrame(); }
+void e16_update() {
+  clearFrame();
+  for (int z = 0; z < 8; z++)
+    for (int y = 0; y < 8; y++)
+      for (int x = 0; x < 8; x++) {
+        float d1 = sqrt((x-2)*(x-2) + (y-2)*(y-2) + (z-2)*(z-2));
+        float d2 = sqrt((x-5)*(x-5) + (y-5)*(y-5) + (z-5)*(z-5));
+        float v = sin(d1 - e16_t * 0.3f) + sin(d2 - e16_t * 0.3f);
+        if (v > 0.5f) setLED(x, y, z);
+      }
+  e16_t++;
+}
+
+// --- 17: Chớp sét (SÁT NÚT) ---
+void e17_init() { clearFrame(); }
+void e17_update() {
+  clearFrame();
+  if (random(4) == 0) {
+    for (int l = 0; l < 8; l++)
+      for (int r = 0; r < 8; r++) frameBuffer[l][r] = 0xFF;
+  } else {
+    int8_t x = random(8), y = random(8);
+    for (int z = 7; z >= 0; z--) {
+      setLED((uint8_t)constrain(x, 0, 7), (uint8_t)constrain(y, 0, 7), z);
+      if (random(3) == 0) x += random(-1, 2);
+      if (random(3) == 0) y += random(-1, 2);
+    }
+  }
+}
+
+// --- 18: Bóng nảy 2x2x2 (SÁT NÚT) ---
+float e18_bx = 3.5f, e18_by = 3.5f, e18_bz = 7;
+float e18_vx = 0.4f, e18_vy = 0.5f, e18_vz = -0.6f;
+void e18_init() {
+  e18_bx = 3.5f; e18_by = 3.5f; e18_bz = 7;
+  e18_vx = 0.4f; e18_vy = 0.5f; e18_vz = -0.6f;
+  clearFrame();
+}
+void e18_update() {
+  clearFrame();
+  e18_bx += e18_vx; e18_by += e18_vy; e18_bz += e18_vz;
+  if (e18_bx < 0) { e18_vx = -e18_vx; e18_bx = 0; }
+  else if (e18_bx > 7) { e18_vx = -e18_vx; e18_bx = 7; }
+  if (e18_by < 0) { e18_vy = -e18_vy; e18_by = 0; }
+  else if (e18_by > 7) { e18_vy = -e18_vy; e18_by = 7; }
+  if (e18_bz < 0) { e18_vz = -e18_vz; e18_bz = 0; }
+  else if (e18_bz > 7) { e18_vz = -e18_vz; e18_bz = 7; }
+  int cx = (int)e18_bx, cy = (int)e18_by, cz = (int)e18_bz;
+  for (int dz = 0; dz < 2; dz++)
+    for (int dy = 0; dy < 2; dy++)
+      for (int dx = 0; dx < 2; dx++)
+        setLED(cx + dx, cy + dy, cz + dz);
+}
+
+// --- 19: Khối lập phương 3D xoay (SÁT NÚT) ---
+float e19_ay = 0, e19_ax = 0;
+void e19_init() { e19_ay = 0; e19_ax = 0; clearFrame(); }
+void e19_update() {
+  clearFrame();
+  static const float corners[8][3] = {
+    {-1.5f,-1.5f,-1.5f}, {1.5f,-1.5f,-1.5f}, {1.5f,1.5f,-1.5f}, {-1.5f,1.5f,-1.5f},
+    {-1.5f,-1.5f, 1.5f}, {1.5f,-1.5f, 1.5f}, {1.5f,1.5f, 1.5f}, {-1.5f,1.5f, 1.5f}
+  };
+  for (int i = 0; i < 8; i++) {
+    float rx = corners[i][0] * cos(e19_ay) - corners[i][2] * sin(e19_ay);
+    float rz = corners[i][0] * sin(e19_ay) + corners[i][2] * cos(e19_ay);
+    float ry = corners[i][1];
+    float ny = ry * cos(e19_ax) - rz * sin(e19_ax);
+    float nz = ry * sin(e19_ax) + rz * cos(e19_ax);
+    setLED(constrain((int)(3.5f + rx), 0, 7),
+           constrain((int)(3.5f + ny), 0, 7),
+           constrain((int)(3.5f + nz), 0, 7));
+  }
+  e19_ay += 0.15f;
+  e19_ax += 0.08f;
+}
+
+// =====================================================================
+// BẢNG HÀM & INTERVAL (ms)
+// =====================================================================
+#define NUM_EFFECTS 20
+void (*effectInit[NUM_EFFECTS])() = {
+  e0_init,  e1_init,  e2_init,  e3_init,  e4_init,
+  e5_init,  e6_init,  e7_init,  e8_init,  e9_init,
+  e10_init, e11_init, e12_init, e13_init, e14_init,
+  e15_init, e16_init, e17_init, e18_init, e19_init
+};
+void (*effectUpdate[NUM_EFFECTS])() = {
+  e0_update,  e1_update,  e2_update,  e3_update,  e4_update,
+  e5_update,  e6_update,  e7_update,  e8_update,  e9_update,
+  e10_update, e11_update, e12_update, e13_update, e14_update,
+  e15_update, e16_update, e17_update, e18_update, e19_update
+};
+const uint16_t effectInterval[NUM_EFFECTS] = {
+  100, 200, 80, 100, 80,
+  30,  150, 150, 60, 60,
+  80,  60,  100, 60, 80,
+  50,  50,  80, 50, 60
+};
+
+void initEffect(uint8_t e) {
+  clearFrame();
+  effectInit[e]();
+  lastEffectUpdate = 0;
+}
+
+// =====================================================================
+// ISR QUÉT LỚP @ 8 kHz — TỐI ƯU BẰNG THANH GHI TRỰC TIẾP
+// =====================================================================
+ISR(TIMER2_COMPA_vect) {
+  // 1) Tắt tất cả 8 lớp (PORTD bit 2-7 + PORTB bit 0-1)
+  PORTD &= 0b00000011;
+  PORTB &= 0b11111100;
+
+  // 2) Shift 8 byte của lớp kế ra 8×595 (dùng SPDR trực tiếp, KHÔNG SPI.transfer)
+  uint8_t *row = frameBuffer[scanLayer];
+  for (uint8_t i = 0; i < 8; i++) {
+    SPDR = row[i];
+    while (!(SPSR & _BV(SPIF)));
+  }
+
+  // 3) Latch (D10 = PB2): xung HIGH->LOW
+  PORTB |= (1 << 2);
+  PORTB &= ~(1 << 2);
+
+  // 4) Bật đúng lớp vừa nạp
+  if (scanLayer < 6) PORTD |= (1 << (scanLayer + 2));
+  else               PORTB |= (1 << (scanLayer - 6));
+
+  scanLayer = (scanLayer + 1) & 7;
+}
+
+// =====================================================================
+// XỬ LÝ NÚT NHẤN (debounce không block)
+// =====================================================================
+void handleButtons() {
+  unsigned long now = millis();
+
+  // A0 — hiệu ứng 0..4
+  if (digitalRead(A0) == LOW && now - lastBtnTime[0] > DEBOUNCE_MS) {
+    lastBtnTime[0] = now;
+    currentEffect = (currentEffect < 5) ? ((currentEffect + 1) % 5) : 0;
+    autoMode = false; offMode = false; initEffect(currentEffect);
+  }
+  // A1 — hiệu ứng 5..9
+  if (digitalRead(A1) == LOW && now - lastBtnTime[1] > DEBOUNCE_MS) {
+    lastBtnTime[1] = now;
+    currentEffect = (currentEffect >= 5 && currentEffect <= 9)
+                    ? (5 + (currentEffect - 5 + 1) % 5) : 5;
+    autoMode = false; offMode = false; initEffect(currentEffect);
+  }
+  // A2 — hiệu ứng 10..14
+  if (digitalRead(A2) == LOW && now - lastBtnTime[2] > DEBOUNCE_MS) {
+    lastBtnTime[2] = now;
+    currentEffect = (currentEffect >= 10 && currentEffect <= 14)
+                    ? (10 + (currentEffect - 10 + 1) % 5) : 10;
+    autoMode = false; offMode = false; initEffect(currentEffect);
+  }
+  // A3 — hiệu ứng 15..19
+  if (digitalRead(A3) == LOW && now - lastBtnTime[3] > DEBOUNCE_MS) {
+    lastBtnTime[3] = now;
+    currentEffect = (currentEffect >= 15 && currentEffect <= 19)
+                    ? (15 + (currentEffect - 15 + 1) % 5) : 15;
+    autoMode = false; offMode = false; initEffect(currentEffect);
+  }
+  // A4 — OFF toggle
+  if (digitalRead(A4) == LOW && now - lastBtnTime[4] > DEBOUNCE_MS) {
+    lastBtnTime[4] = now;
+    offMode = !offMode;
+    if (offMode) clearFrame();
+  }
+  // A5 — RESET về hiệu ứng 0
+  if (digitalRead(A5) == LOW && now - lastBtnTime[5] > DEBOUNCE_MS) {
+    lastBtnTime[5] = now;
+    currentEffect = 0; offMode = false; autoMode = false;
+    initEffect(0);
+  }
+  // D12 — AUTO toggle
+  if (digitalRead(PIN_AUTO) == LOW && now - lastBtnTime[6] > DEBOUNCE_MS) {
+    lastBtnTime[6] = now;
+    autoMode = !autoMode; offMode = false;
+    if (autoMode) {
+      currentEffect = 0;
+      initEffect(0);
+      lastAutoSwitch = millis();
+    }
+  }
+}
+
+void handleAuto() {
+  if (!autoMode) return;
+  if (millis() - lastAutoSwitch >= AUTO_INTERVAL_MS) {
+    lastAutoSwitch = millis();
+    currentEffect = (currentEffect + 1) % NUM_EFFECTS;
+    initEffect(currentEffect);
+  }
+}
+
+// =====================================================================
+// SETUP
+// =====================================================================
+void setup() {
+  // Seed random từ chân A0 đang thả nổi (trước khi bật pull-up)
+  randomSeed(analogRead(A0));
+
+  Serial.begin(115200);
+  Serial.println(F("LED Cube 8x8x8 — Ready"));
+
+  // 8 chân lớp (D2..D9) đặt OUTPUT, mức LOW
+  for (int i = 2; i <= 9; i++) {
+    pinMode(i, OUTPUT);
+    digitalWrite(i, LOW);
+  }
+
+  // SPI pins
+  pinMode(PIN_DS,    OUTPUT);
+  pinMode(PIN_SH_CP, OUTPUT);
+  pinMode(PIN_ST_CP, OUTPUT);
+  digitalWrite(PIN_ST_CP, LOW);
+
+  SPI.begin();
+  SPI.setClockDivider(SPI_CLOCK_DIV2);  // 8 MHz
+
+  // Nút nhấn (INPUT_PULLUP, đọc ở mức LOW khi nhấn)
+  pinMode(A0, INPUT_PULLUP);
+  pinMode(A1, INPUT_PULLUP);
+  pinMode(A2, INPUT_PULLUP);
+  pinMode(A3, INPUT_PULLUP);
+  pinMode(A4, INPUT_PULLUP);
+  pinMode(A5, INPUT_PULLUP);
+  pinMode(PIN_AUTO, INPUT_PULLUP);
+
+  // Timer2 @ 8 kHz (16MHz / 8 / 250)
+  noInterrupts();
+  TCCR2A = 0; TCCR2B = 0; TCNT2 = 0;
+  OCR2A  = 249;
+  TCCR2A = _BV(WGM21);   // CTC
+  TCCR2B = _BV(CS21);    // prescaler 8
+  TIMSK2 = _BV(OCIE2A);
+  interrupts();
+
+  clearFrame();
+  initEffect(0);
+}
+
+// =====================================================================
+// LOOP
+// =====================================================================
+void loop() {
+  handleButtons();
+  handleAuto();
+
+  if (offMode) return;
+
+  unsigned long now = millis();
+  if (now - lastEffectUpdate >= effectInterval[currentEffect]) {
+    lastEffectUpdate = now;
+    effectUpdate[currentEffect]();
+  }
+}

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="CUBE 8">
+  <rect width="32" height="32" rx="7" fill="#0c0e11"/>
+  <polygon points="16,5 27,11 16,17 5,11" fill="#ff6a1a"/>
+  <polygon points="5,11 16,17 16,28 5,22" fill="#c2410c"/>
+  <polygon points="27,11 16,17 16,28 27,22" fill="#7a2e12"/>
+  <polygon points="16,8.2 22.2,11.6 16,15 9.8,11.6" fill="#f4f0e8" opacity="0.28"/>
+  <circle cx="13" cy="11.2" r="0.85" fill="#0c0e11"/>
+  <circle cx="16" cy="12.8" r="0.85" fill="#0c0e11"/>
+  <circle cx="19" cy="11.2" r="0.85" fill="#0c0e11"/>
+</svg>
