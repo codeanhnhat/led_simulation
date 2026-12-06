@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Copy, Download, Power, RotateCcw, Repeat } f
 import { clsx } from "clsx";
 import { EFFECTS, GROUPS, LEDS } from "@/lib/cube/engine";
 import { useCube } from "@/lib/cube/store";
+import { CodeAccessGate } from '~/components/code-access-gate';
 
 const SPEEDS = [
   { id: 50, label: "½" },
@@ -308,11 +309,7 @@ function FirmwareCard() {
         Base mỗi 2N2222 đi qua trở 470Ω. Đừng nối thẳng vào D2–D9. Đặt file vào thư mục cùng tên rồi mở bằng Arduino IDE, board Uno.
       </p>
       <div className="mt-3 grid grid-cols-2 gap-2">
-        <a
-          href="/led-cube-8x8x8.ino"
-          download
-          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-3 text-sm font-medium text-primary-fg"
-        >
+        <CodeAccessGate fileName="led-cube-8x8x8.ino" />
           <Download className="size-4" />
           Tải .ino
         </a>
