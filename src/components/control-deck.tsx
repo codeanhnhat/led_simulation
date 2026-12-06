@@ -310,17 +310,6 @@ function FirmwareCard() {
       </p>
       <div className="mt-3 grid grid-cols-2 gap-2">
         <CodeAccessGate fileName="led-cube-8x8x8.ino" />
-          <Download className="size-4" />
-          Tải .ino
-        </a>
-        <button
-          type="button"
-          onClick={copy}
-          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-line bg-surface-2 px-3 text-sm font-medium text-fg"
-        >
-          <Copy className="size-4" />
-          {copied === "ok" ? "Đã chép" : copied === "err" ? "Chép lỗi" : "Chép mã"}
-        </button>
       </div>
       <p className="mt-3 font-mono text-xs text-muted">115200  ·  e0–19  b1–4  s50–200  a  o  r</p>
       <details
