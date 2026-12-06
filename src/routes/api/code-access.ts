@@ -1,7 +1,5 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { createFileRoute } from '@tanstack/react-router';
-import { auth } from '@/lib/auth/server';
+import PROTECTED_CODE from '../../../server/protected/led-cube-8x8x8.ino?raw';
 import {
   ADMIN_COOKIE_NAME,
   ADMIN_EMAIL,
@@ -13,13 +11,23 @@ import {
   verifyAdminCookie,
 } from '@/lib/auth/code-permission';
 
-const PROTECTED_CODE_PATH = path.resolve(process.cwd(), 'server/protected/led-cube-8x8x8.ino');
-
-async function readProtectedCode(): Promise<string> {
+// Lấy email người dùng đang đăng nhập thông qua API auth sẵn có của web
+async function getSessionUser(request: Request): Promise<{ email: string; name: string }> {
   try {
-    return await fs.readFile(PROTECTED_CODE_PATH, 'utf-8');
+    const sessionUrl = new URL('/api/auth/get-session', request.url);
+    const res = await fetch(sessionUrl, {
+      headers: {
+        cookie: request.headers.get('cookie') || '',
+      },
+    });
+    if (!res.ok) return { email: '', name: '' };
+    const data = await res.json();
+    return {
+      email: String(data?.user?.email || '').toLowerCase().trim(),
+      name: String(data?.user?.name || ''),
+    };
   } catch {
-    return '// Không tìm thấy file mã nguồn trong server/protected/led-cube-8x8x8.ino';
+    return { email: '', name: '' };
   }
 }
 
@@ -27,8 +35,7 @@ export const Route = createFileRoute('/api/code-access')({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const session = await auth.api.getSession({ headers: request.headers });
-        const email = session?.user?.email?.toLowerCase().trim() || '';
+        const { email } = await getSessionUser(request);
         const cookieHeader = request.headers.get('cookie');
 
         const isVerifiedAdmin = verifyAdminCookie(cookieHeader, email);
@@ -36,13 +43,12 @@ export const Route = createFileRoute('/api/code-access')({
         const isApprovedUser = userReq?.status === 'APPROVED';
 
         if (isVerifiedAdmin || isApprovedUser) {
-          const fullCode = await readProtectedCode();
           return Response.json({
             allowed: true,
             isAdmin: isVerifiedAdmin,
             email,
             status: isVerifiedAdmin ? 'ADMIN_VERIFIED' : 'APPROVED',
-            code: fullCode,
+            code: PROTECTED_CODE,
             requests: isVerifiedAdmin ? listAllRequests() : [],
           });
         }
@@ -59,9 +65,7 @@ export const Route = createFileRoute('/api/code-access')({
       },
 
       POST: async ({ request }) => {
-        const session = await auth.api.getSession({ headers: request.headers });
-        const email = session?.user?.email?.toLowerCase().trim() || '';
-        const name = session?.user?.name || '';
+        const { email, name } = await getSessionUser(request);
 
         if (!email) {
           return Response.json(
@@ -112,7 +116,7 @@ export const Route = createFileRoute('/api/code-access')({
           return Response.json({ ok: true, request: created });
         }
 
-        // 3. Admin duyệt hoặc từ chối yêu cầu
+        // 3. Admin duyệt hoặc từ chối
         if (body.intent === 'moderate') {
           const cookieHeader = request.headers.get('cookie');
           if (!verifyAdminCookie(cookieHeader, email)) {
